@@ -106,20 +106,34 @@ fn main() {
 
     if !whisper_root.exists() {
         std::fs::create_dir_all(&whisper_root).unwrap();
-        fs_extra::dir::copy("./whisper.cpp", &out, &Default::default()).unwrap_or_else(|e| {
-            panic!(
-                "Failed to copy whisper sources into {}: {}",
-                whisper_root.display(),
-                e
-            )
-        });
+        let whisper_cpp_src = std::path::Path::new("whisper.cpp");
+        println!("cargo:warning=Checking whisper.cpp at: {:?}", whisper_cpp_src.canonicalize());
+        println!("cargo:warning=whisper.cpp exists: {}", whisper_cpp_src.exists());
+        println!("cargo:warning=Current dir: {:?}", std::env::current_dir());
+        
+        if whisper_cpp_src.exists() {
+            println!("cargo:warning=Copying whisper.cpp to: {:?}", out);
+            let mut copy_options = fs_extra::dir::CopyOptions::new();
+            copy_options.overwrite = true;
+            copy_options.copy_inside = true;
+            fs_extra::dir::copy("./whisper.cpp", &out, &copy_options).unwrap_or_else(|e| {
+                panic!(
+                    "Failed to copy whisper sources into {}: {}",
+                    whisper_root.display(),
+                    e
+                )
+            });
+            println!("cargo:warning=Copy completed");
+        } else {
+            panic!("whisper.cpp submodule not found at {:?}. Run 'git submodule update --init --recursive'", whisper_cpp_src.canonicalize());
+        }
     }
 
     if env::var("WHISPER_DONT_GENERATE_BINDINGS").is_ok() {
         let _: u64 = std::fs::copy("src/bindings.rs", out.join("bindings.rs"))
             .expect("Failed to copy bindings.rs");
     } else {
-        let mut bindings = bindgen::Builder::default().header("wrapper.h");
+        let bindings = bindgen::Builder::default().header("wrapper.h");
 
         #[cfg(feature = "metal")]
         {
@@ -251,10 +265,6 @@ fn main() {
         // so we build with optimizations even in debug mode
         config.define("CMAKE_BUILD_TYPE", "RelWithDebInfo");
         config.cxxflag("-DWHISPER_DEBUG");
-    } else {
-        // we're in release mode, explicitly set to release mode
-        // see also https://codeberg.org/tazz4843/whisper-rs/issues/226
-        config.define("CMAKE_BUILD_TYPE", "Release");
     }
 
     // Allow passing any WHISPER or CMAKE compile flags
@@ -269,6 +279,38 @@ fn main() {
 
     if cfg!(not(feature = "openmp")) {
         config.define("GGML_OPENMP", "OFF");
+    }
+
+    // Android-specific configuration
+    let target = env::var("TARGET").unwrap_or_default();
+    if target.contains("android") {
+        println!("cargo:warning=Configuring for Android target: {} - disabling BLAS", target);
+        config.define("GGML_BLAS", "OFF");
+        config.define("GGML_ACCELERATE", "OFF");
+        config.define("GGML_OPENMP", "OFF");
+        config.define("GGML_AVX", "OFF");
+        config.define("GGML_AVX2", "OFF");
+        config.define("GGML_FMA", "OFF");
+        config.define("GGML_F16C", "OFF");
+        config.define("GGML_NO_BLAS", "ON");
+        config.define("GGML_NO_ACCELERATE", "ON");
+        config.define("GGML_NO_OPENMP", "ON");
+        config.define("CMAKE_DISABLE_FIND_PACKAGE_BLAS", "TRUE");
+        config.define("CMAKE_DISABLE_FIND_PACKAGE_LAPACK", "TRUE");
+        
+        // Set Android toolchain
+        if let Ok(toolchain_file) = env::var("CMAKE_TOOLCHAIN_FILE_aarch64_linux_android") {
+            config.define("CMAKE_TOOLCHAIN_FILE", &toolchain_file);
+        }
+        if let Ok(android_abi) = env::var("ANDROID_ABI") {
+            config.define("ANDROID_ABI", &android_abi);
+        }
+        if let Ok(android_platform) = env::var("ANDROID_PLATFORM") {
+            config.define("ANDROID_PLATFORM", &android_platform);
+        }
+        if let Ok(android_ndk) = env::var("ANDROID_NDK") {
+            config.define("ANDROID_NDK", &android_ndk);
+        }
     }
 
     if cfg!(feature = "intel-sycl") {
@@ -295,7 +337,8 @@ fn main() {
         println!("cargo:rustc-link-lib=static=ggml-base");
         println!("cargo:rustc-link-lib=static=ggml-cpu");
     }
-    if cfg!(target_os = "macos") || cfg!(feature = "openblas") {
+    // Only link ggml-blas on macOS or with OpenBLAS feature, but never on Android
+    if !target.contains("android") && (cfg!(target_os = "macos") || cfg!(feature = "openblas")) {
         println!("cargo:rustc-link-lib=static=ggml-blas");
     }
     if cfg!(feature = "vulkan") {
@@ -318,7 +361,7 @@ fn main() {
         println!("cargo:rustc-link-lib=static=ggml-cuda");
     }
 
-    if cfg!(feature = "openblas") {
+    if !target.contains("android") && cfg!(feature = "openblas") {
         println!("cargo:rustc-link-lib=static=ggml-blas");
     }
 

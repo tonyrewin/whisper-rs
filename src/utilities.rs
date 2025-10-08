@@ -54,20 +54,21 @@ pub fn convert_integer_to_float_audio(
 /// let mono = convert_stereo_to_mono_audio(&samples).expect("should be no half samples missing");
 /// ```
 pub fn convert_stereo_to_mono_audio(input: &[f32], output: &mut [f32]) -> Result<(), WhisperError> {
-    let (input, []) = input.as_chunks::<2>() else {
+    let chunks: Vec<[f32; 2]> = input.chunks_exact(2).map(|chunk| [chunk[0], chunk[1]]).collect();
+    if input.len() % 2 != 0 {
         // we only hit this branch if the second binding was not empty
         // or in other words, if input.len() % 2 != 0
         return Err(WhisperError::HalfSampleMissing(input.len()));
     };
-    if output.len() != input.len() {
+    if output.len() != input.len() / 2 {
         return Err(WhisperError::InputOutputLengthMismatch {
             input_len: input.len(),
             output_len: output.len(),
         });
     }
 
-    for ([left, right], output) in input.iter().zip(output) {
-        *output = (left + right) / 2.0;
+    for (i, &[left, right]) in chunks.iter().enumerate() {
+        output[i] = (left + right) / 2.0;
     }
 
     Ok(())
